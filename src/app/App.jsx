@@ -52,6 +52,17 @@ const projects = [
     breakdown: "Structured reusable workflow rules with access control and notification triggers so teams could adapt common processes without rebuilding each flow from scratch.",
     contribution: "Workflow modules, API contracts, data model, team delivery",
   },
+  {
+    id: "pharmacy",
+    title: "Pharmacy management system",
+    type: "Healthcare · Inventory · Prescriptions",
+    description: "A pharmacy platform for managing medicine inventory, processing prescriptions, and tracking orders.",
+    tags: ["Laravel", "MySQL", "Redis", "REST API"],
+    result: "Faster prescription processing",
+    kind: "workflow",
+    breakdown: "Connected prescription handling, stock tracking, and order workflows with role-based access and timely alerts for low inventory.",
+    contribution: "Pharmacy workflows, API contracts, data model, team delivery",
+  },
 ];
 
 const notes = [
