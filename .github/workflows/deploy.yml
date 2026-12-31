@@ -19,10 +19,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -86,13 +86,25 @@ jobs:
           mkdir -p "${SSH_DIR}"
           chmod 700 "${SSH_DIR}"
 
-          printf '%s\n' "${SERVER_SSH_KEY}" > "${KEY_FILE}"
+          printf '%s\n' "${SERVER_SSH_KEY}" | tr -d '\r' > "${KEY_FILE}"
           chmod 600 "${KEY_FILE}"
 
           if [ -n "${SERVER_KNOWN_HOSTS}" ]; then
-            printf '%s\n' "${SERVER_KNOWN_HOSTS}" > "${KNOWN_HOSTS_FILE}"
+            printf '%s\n' "${SERVER_KNOWN_HOSTS}" | tr -d '\r' > "${KNOWN_HOSTS_FILE}"
           else
-            ssh-keyscan -p "${PORT}" -H "${SERVER_HOST}" > "${KNOWN_HOSTS_FILE}"
+            : > "${KNOWN_HOSTS_FILE}"
+            for attempt in 1 2 3 4 5; do
+              ssh-keyscan -p "${PORT}" -H "${SERVER_HOST}" > "${KNOWN_HOSTS_FILE}" 2>/dev/null || true
+              if [ -s "${KNOWN_HOSTS_FILE}" ]; then
+                break
+              fi
+              echo "Waiting for SSH on ${SERVER_HOST}:${PORT} (attempt ${attempt}/5)..."
+              sleep 2
+            done
+            if [ ! -s "${KNOWN_HOSTS_FILE}" ]; then
+              echo "Error: Could not reach ${SERVER_HOST}:${PORT} over Tailscale to fetch SSH host keys." >&2
+              exit 1
+            fi
           fi
           chmod 644 "${KNOWN_HOSTS_FILE}"
 
