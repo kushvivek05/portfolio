@@ -1,17 +1,20 @@
-name: Deploy React App to GitHub Pages
+name: Deploy Portfolio to Server
 
 on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
 
     steps:
@@ -30,28 +33,85 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+      - name: Validate deployment secrets
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+          missing=()
+          [ -z "${TS_OAUTH_CLIENT_ID}" ] && missing+=("TS_OAUTH_CLIENT_ID")
+          [ -z "${TS_OAUTH_SECRET}" ] && missing+=("TS_OAUTH_SECRET")
+          [ -z "${SERVER_HOST}" ] && missing+=("SERVER_HOST")
+          [ -z "${SERVER_USER}" ] && missing+=("SERVER_USER")
+          [ -z "${SERVER_SSH_KEY}" ] && missing+=("SERVER_SSH_KEY")
+          [ -z "${DEPLOY_PATH}" ] && missing+=("DEPLOY_PATH")
+
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "Error: Missing required GitHub Actions secret(s): ${missing[*]}" >&2
+            echo "Add them under Settings -> Secrets and variables -> Actions." >&2
+            exit 1
+          fi
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
         with:
-          path: ./dist
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
 
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      - name: Deploy via SSH and rsync
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
 
-    runs-on: ubuntu-latest
+          PORT="${SERVER_PORT:-22}"
+          SSH_DIR="${HOME}/.ssh"
+          KEY_FILE="${SSH_DIR}/deploy_key"
+          KNOWN_HOSTS_FILE="${SSH_DIR}/known_hosts"
 
-    needs: build
+          trap 'rm -f "${KEY_FILE}"' EXIT
 
-    permissions:
-      pages: write
-      id-token: write
+          mkdir -p "${SSH_DIR}"
+          chmod 700 "${SSH_DIR}"
 
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          printf '%s\n' "${SERVER_SSH_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+
+          if [ -n "${SERVER_KNOWN_HOSTS}" ]; then
+            printf '%s\n' "${SERVER_KNOWN_HOSTS}" > "${KNOWN_HOSTS_FILE}"
+          else
+            ssh-keyscan -p "${PORT}" -H "${SERVER_HOST}" > "${KNOWN_HOSTS_FILE}"
+          fi
+          chmod 644 "${KNOWN_HOSTS_FILE}"
+
+          REMOTE_TARGET="${SERVER_USER}@${SERVER_HOST}"
+          TARGET_PATH="${DEPLOY_PATH%/}"
+          if [ -z "${TARGET_PATH}" ]; then
+            echo "Error: DEPLOY_PATH must not be empty or '/'" >&2
+            exit 1
+          fi
+          ESCAPED_PATH="${TARGET_PATH//\'/\'\\\'\'}"
+
+          ssh -i "${KEY_FILE}" -p "${PORT}" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="${KNOWN_HOSTS_FILE}" \
+            "${REMOTE_TARGET}" "mkdir -p -- '${ESCAPED_PATH}'"
+
+          rsync -az --delete --delay-updates \
+            --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r \
+            -e "ssh -i ${KEY_FILE} -p ${PORT} -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${KNOWN_HOSTS_FILE}" \
+            ./dist/ "${REMOTE_TARGET}:${TARGET_PATH}/"
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f "${HOME}/.ssh/deploy_key"
